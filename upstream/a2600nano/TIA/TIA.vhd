@@ -1,0 +1,1520 @@
+-- Modified by JSJ Designs LLC for tangLoader, 2026-11-27 through 2026-11-28.
+-- Changes include platform integration/save-state support; see
+-- upstream/a2600nano/PROVENANCE.md and docs/STATES.md for per-file details.
+-- Modification notice recorded 2026-12-06. Original notices retained.
+
+-- TV Interface Adapter (TIA)
+-- Copyright 2006, 2010 Retromaster
+--
+--  This file is part of A2601.
+--
+--  A2601 is free software: you can redistribute it and/or modify
+--  it under the terms of the GNU General Public License as published by
+--  the Free Software Foundation, either version 3 of the License,
+--  or any later version.
+--
+--  A2601 is distributed in the hope that it will be useful,
+--  but WITHOUT ANY WARRANTY; without even the implied warranty of
+--  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+--  GNU General Public License for more details.
+--
+--  You should have received a copy of the GNU General Public License
+--  along with A2601.  If not, see <http://www.gnu.org/licenses/>.
+--
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity lfsr6 is
+   port(clk: in std_logic;
+          prst: in std_logic;
+          cnt: in std_logic;
+          ss_en: in std_logic; -- tangLoader: save-state chain (docs/STATES.md)
+          ss_i: in std_logic;
+          ss_o: out std_logic;
+          o: out std_logic_vector(5 downto 0)
+       );
+end lfsr6;
+
+architecture arch of lfsr6 is 
+    
+    signal d: std_logic_vector(5 downto 0);
+    signal prst_l: std_logic := '1';
+
+begin
+
+    o <= d;
+
+    process(clk, prst)
+        variable ssv: std_logic_vector(7 downto 0);
+    begin
+
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            ssv := ss_i & prst_l & d;
+            prst_l <= ssv(7);
+            d <= ssv(6 downto 1);
+          else
+            if (prst = '1' and prst_l = '0') then
+                prst_l <= '1';
+            elsif (cnt = '1') then
+                prst_l <= '0';
+            end if;
+
+            if (cnt = '1') then
+                if (prst_l = '1') then
+                    d <= "000000";
+                else
+                    d <= (d(0) xnor d(1)) & d(5 downto 1);
+                end if;
+            end if;
+          end if;
+        end if;
+
+    end process;
+    ss_o <= d(0);
+
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity cntr2 is
+   port(clk: in std_logic;
+          rst: in std_logic;
+          en: in std_logic;
+          ss_en: in std_logic; -- tangLoader: save-state chain (docs/STATES.md)
+          ss_i: in std_logic;
+          ss_o: out std_logic;
+          o: out std_logic_vector(1 downto 0)
+       );
+end cntr2;
+
+architecture arch of cntr2 is 
+
+    signal d: std_logic_vector(1 downto 0) := "00";
+
+begin
+
+    o <= d;
+
+    process(clk, rst)
+    begin
+--      if (rst = '1') then 
+--          d <= "00";
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                d <= ss_i & d(1);
+            elsif (rst = '1') then
+                d <= "00";
+            elsif (en = '1') then
+                case d is
+                    when "00" => d <= "10";
+                    when "10" => d <= "11";
+                    when "11" => d <= "01";
+                    when "01" => d <= "00";
+                    when others => null;
+                end case;
+            end if;
+        end if;
+    end process;
+    ss_o <= d(0);
+
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity cntr3 is
+   port(clk: in std_logic;
+          rst: in std_logic;
+          en: in std_logic;
+          ss_en: in std_logic; -- tangLoader: save-state chain (docs/STATES.md)
+          ss_i: in std_logic;
+          ss_o: out std_logic;
+          o: out std_logic_vector(2 downto 0)
+       );
+end cntr3;
+
+architecture arch of cntr3 is 
+    
+    signal d: unsigned(2 downto 0) := "000";
+    
+begin
+
+    o <= std_logic_vector(d);
+
+    process(clk, rst)
+    begin
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                d <= ss_i & d(2 downto 1);
+            elsif (rst = '1') then
+                d <= "000";
+            elsif (en = '1') then
+                d <= d + 1;
+            end if;
+        end if;
+    end process;
+    ss_o <= d(0);
+
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+use work.TIA_common.all;
+
+entity audio is 
+    port(clk: in std_logic;       
+          cnt: in std_logic;
+          freq: in std_logic_vector(4 downto 0);
+          ctrl: in std_logic_vector(3 downto 0);
+          ao: out std_logic
+         );
+end audio;
+
+architecture arch of audio is 
+
+    signal dvdr: unsigned(4 downto 0) := "00000";
+    signal sr4: std_logic_vector(3 downto 0) := "0000";
+    signal sr5: std_logic_vector(4 downto 0) := "00000";
+    signal sr5_tap: std_logic;
+    signal sr4_in: std_logic;
+    signal sr5_in: std_logic;
+    signal sr4_cnt: std_logic;
+    signal sr5_cnt: std_logic;
+
+begin
+
+    process(clk)
+    begin 
+        if (clk'event and clk = '1') then
+            if (cnt = '1') then
+                if (sr4_cnt = '1') then 
+                    sr4 <= sr4_in & sr4(3 downto 1);
+                end if;
+                if (sr5_cnt = '1') then 
+                    sr5 <= sr5_in & sr5(4 downto 1);
+                end if;             
+                if (dvdr = unsigned(freq)) then 
+                    dvdr <= "00000";
+                else 
+                    dvdr <= dvdr + 1;
+                end if;
+            end if;
+        end if;
+    end process;
+
+    sr5_in <= '1' when 
+        (ctrl = "0000") or 
+        (sr5_tap = '1') or      
+        (sr5 = "00000" and (ctrl(0) = '1' or ctrl(1) = '1' or sr4 = "1111"))
+        else '0';
+
+    sr4_in <= '1' when 
+        (ctrl = "0000") or 
+        (ctrl(3 downto 2) = "00" and (sr4 = "1111" or ((sr4(1) xnor sr4(0)) = '1'))) or
+        (ctrl(3 downto 2) = "11" and (sr4(3 downto 1) = "101" or sr4(1) = '0')) or
+        (ctrl(3 downto 2) = "01" and sr4(3) = '0') or
+        (ctrl(3 downto 2) = "10" and sr5(0) = '1') 
+        else '0';
+
+    sr5_tap <= sr5(0) xor sr4(0) when (ctrl(1 downto 0) = "00") else sr5(0) xor sr5(3);
+
+    sr5_cnt <= '1' when (dvdr = unsigned(freq)) else '0';  -- CHECKME
+
+    sr4_cnt <= '1' when 
+        (dvdr = unsigned(freq) and (
+            (ctrl(1 downto 0) = "10" and sr5(4 downto 1) = "0001") or 
+            (ctrl(1 downto 0) = "11" and sr5(0) = '1')  or
+            (ctrl(1) = '0')))
+        else '0';
+
+    ao <= sr4(0);
+
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity player is
+   port(clk: in std_logic;
+          prst: in std_logic;
+          count: in std_logic;
+          nusiz: in std_logic_vector(2 downto 0);
+          reflect: in std_logic;
+          grpnew: in std_logic_vector(7 downto 0);
+          grpold: in std_logic_vector(7 downto 0);
+          vdel: in std_logic;
+          mrst: out std_logic;
+          ss_en: in std_logic; -- tangLoader: save-state chain (docs/STATES.md)
+          ss_i: in std_logic;
+          ss_o: out std_logic;
+          pix: out std_logic
+       );
+end player;
+
+architecture arch of player is 
+
+    signal lfsr_out: std_logic_vector(5 downto 0);
+    signal lfsr_rst: std_logic;
+    signal lfsr_cnt: std_logic;
+
+    signal cntr_out: std_logic_vector(1 downto 0);
+    signal cntr_rst: std_logic;
+    signal cntr_en: std_logic;
+
+    signal scan_out: std_logic_vector(2 downto 0);
+    signal scan_clk: std_logic := '0';
+    signal scan_en: std_logic := '0';
+    signal scan_cnt: std_logic;
+
+    signal start: std_logic := '0';
+
+    signal scan_adr: std_logic_vector(2 downto 0);
+
+    signal pix_sel: std_logic_vector(1 downto 0);
+
+    signal ph0: std_logic;
+    signal ph1: std_logic;
+    signal ph1_edge: std_logic;
+    signal fstob: std_logic;
+
+    signal s1, s2, s3, s4, s5: std_logic; -- tangLoader: save-state chain
+
+begin
+
+    lfsr: entity work.lfsr6 port map(clk, lfsr_rst, lfsr_cnt, ss_en, s3, s4, lfsr_out);
+    cntr: entity work.cntr2 port map(clk, cntr_rst, cntr_en, ss_en, s4, s5, cntr_out);
+    scan: entity work.cntr3 port map(clk, '0', scan_cnt, ss_en, s5, ss_o, scan_out);
+
+    ph0 <= '1' when (cntr_out = "00") else '0';
+    ph1_edge <= '1' when (cntr_out = "10") else '0';
+    ph1 <= '1' when (cntr_out = "11") else '0';
+
+    cntr_rst <= prst;
+    cntr_en <= count;
+
+    lfsr_rst <= '1' when (lfsr_out = "101101") or (lfsr_out = "111111") or (prst = '1') else '0';
+    lfsr_cnt <= '1' when (ph1_edge = '1') and (count = '1') else '0';
+
+    mrst <= '1' when fstob = '1' and scan_out = "001" else '0';
+
+    process(clk, count)
+        variable ssv: std_logic_vector(2 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            ssv := ss_i & start & fstob;
+            start <= ssv(2);
+            fstob <= ssv(1);
+          elsif count = '1' then
+            if (ph1_edge = '1') then
+                if (lfsr_out = "101101") or
+                    ((lfsr_out = "111000") and ((nusiz = "001") or (nusiz = "011"))) or
+                    ((lfsr_out = "101111") and ((nusiz = "011") or (nusiz = "010") or (nusiz = "110"))) or
+                    ((lfsr_out = "111001") and ((nusiz = "100") or (nusiz = "110"))) then
+                    start <= '1';
+                    if (lfsr_out = "101101") then
+                        fstob <= '1';
+                    else
+                        fstob <= '0';
+                    end if;
+                else
+                    start <= '0';
+                end if;
+            end if;
+          end if;
+        end if;
+    end process;
+    s1 <= fstob;
+
+    process(clk, scan_clk, start, scan_out, count)
+    begin
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            scan_en <= s1;
+          elsif count = '1' then
+            if (scan_clk = '1') then
+                if (start = '1') then
+                    scan_en <= '1';
+                elsif (scan_out = "111") then
+                    scan_en <= '0';
+                end if;
+            end if;
+          end if;
+        end if;
+    end process;
+    s2 <= scan_en;
+
+    process (clk, ph0, ph1, count)
+    begin
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            scan_clk <= s2;
+          elsif count = '1' then
+            if (nusiz = "111") then
+                scan_clk <= ph1;
+            elsif (nusiz = "101") then
+                scan_clk <= ph0 or ph1;
+            else
+                scan_clk <= '1';
+            end if;
+          end if;
+        end if;
+    end process;
+    s3 <= scan_clk;
+
+    scan_adr <= scan_out when reflect = '1' else not scan_out;
+
+    scan_cnt <= scan_en and scan_clk and count;
+
+    pix_sel <= scan_en & vdel;
+    with pix_sel select pix <=
+        grpnew(to_integer(unsigned(scan_adr))) when "10",
+        grpold(to_integer(unsigned(scan_adr))) when "11",
+        '0' when others;
+
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity missile is
+   port(clk: in std_logic;
+          prst: in std_logic;
+          count: in std_logic;
+          enable: in std_logic;
+          nusiz: in std_logic_vector(2 downto 0);
+          size: in std_logic_vector(1 downto 0);
+          ss_en: in std_logic; -- tangLoader: save-state chain (docs/STATES.md)
+          ss_i: in std_logic;
+          ss_o: out std_logic;
+          pix: out std_logic
+       );
+end missile;
+
+architecture arch of missile is 
+
+    signal lfsr_out: std_logic_vector(5 downto 0);
+    signal lfsr_rst: std_logic;
+    signal lfsr_cnt: std_logic;
+
+    signal cntr_out: std_logic_vector(1 downto 0);
+    signal cntr_rst: std_logic;
+    signal cntr_en: std_logic;
+
+    signal start1: std_logic := '0';
+    signal start2: std_logic := '0';
+
+    signal ph1: std_logic;
+    signal ph1_edge: std_logic;
+
+    signal s1, s2: std_logic; -- tangLoader: save-state chain
+
+begin
+
+    lfsr: entity work.lfsr6 port map(clk, lfsr_rst, lfsr_cnt, ss_en, s1, s2, lfsr_out);
+    cntr: entity work.cntr2 port map(clk, cntr_rst, cntr_en, ss_en, s2, ss_o, cntr_out);
+
+    ph1_edge <= '1' when (cntr_out = "10") else '0';
+    ph1 <= '1' when (cntr_out = "11") else '0';
+
+    cntr_rst <= prst;
+    cntr_en <= count;
+
+    lfsr_rst <= '1' when (lfsr_out = "101101") or (lfsr_out = "111111") or (prst = '1') else '0';
+    lfsr_cnt <= '1' when (ph1_edge = '1') and (count = '1') else '0';
+
+    process(clk)
+        variable ssv: std_logic_vector(2 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            ssv := ss_i & start1 & start2;
+            start1 <= ssv(2);
+            start2 <= ssv(1);
+          else
+            if (ph1_edge = '1') then            
+                if (lfsr_out = "101101") or
+                    ((lfsr_out = "111000") and ((nusiz = "001") or (nusiz = "011"))) or 
+                    ((lfsr_out = "101111") and ((nusiz = "011") or (nusiz = "010") or (nusiz = "110"))) or 
+                    ((lfsr_out = "111001") and ((nusiz = "100") or (nusiz = "110"))) then
+                    start1 <= '1';                  
+                else 
+                    start1 <= '0';
+                end if;
+
+                start2 <= start1;
+            end if;
+          end if;
+        end if;
+    end process;
+    s1 <= start2;
+
+    pix <= '1' when
+        (enable = '1' and (
+            (start1 = '1' and (
+                (size(1) = '1') or 
+                (ph1 = '1') or 
+                (cntr_out(0) = '1' and size(0) = '1'))) or
+                (start2 = '1' and size = "11")))
+        else '0';
+
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.ALL;
+use ieee.std_logic_arith.ALL;
+use ieee.std_logic_unsigned.ALL; 
+
+entity paddle is
+port(
+	clk   : in std_logic;
+	hsync : in std_logic;
+	inp   : in std_logic_vector(7 downto 0);
+	rst   : in std_logic;       
+	o     : out std_logic;
+	ss_en : in std_logic; -- tangLoader: save-state chain (docs/STATES.md)
+	ss_i  : in std_logic;
+	ss_o  : out std_logic
+);
+end paddle;
+
+architecture arch of paddle is
+	signal hsync_d: std_logic;
+	signal uinp   : std_logic_vector(7 downto 0);
+begin
+	uinp <= not inp(7) & inp(6 downto 0);
+
+	process(clk)
+		variable cnt: std_logic_vector(7 downto 0);
+		variable ssv: std_logic_vector(9 downto 0);
+	begin
+		if rising_edge(clk) then
+		  if ss_en = '1' then -- tangLoader: save-state chain, shift
+			ssv := ss_i & cnt & hsync_d;
+			cnt := ssv(9 downto 2);
+			hsync_d <= ssv(1);
+		  else
+			hsync_d <= hsync;
+			if rst = '1' then
+				cnt := ('0'&uinp(7 downto 1)) + ("00"&uinp(7 downto 2));
+			elsif (hsync_d = '0' and hsync = '1' and cnt < 255) then
+				cnt := cnt + 1;
+			end if;
+		  end if;
+		end if;
+
+		-- return 1 if counter has "discharged"
+		if cnt >= 196 then
+			o <= '1';
+		else
+			o <= '0';
+		end if;
+	end process;
+	ss_o <= hsync_d;
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity ball is
+   port(clk: in std_logic;
+          prst: in std_logic;
+          count: in std_logic;
+          ennew: in std_logic;
+          enold: in std_logic;
+          vdel: in std_logic;
+          size: in std_logic_vector(1 downto 0);
+          ss_en: in std_logic; -- tangLoader: save-state chain (docs/STATES.md)
+          ss_i: in std_logic;
+          ss_o: out std_logic;
+          pix: out std_logic
+       );
+end ball;
+
+architecture arch of ball is 
+
+    signal lfsr_out: std_logic_vector(5 downto 0);
+    signal lfsr_rst: std_logic;
+    signal lfsr_cnt: std_logic;
+
+    signal cntr_out: std_logic_vector(1 downto 0);
+    signal cntr_rst: std_logic;
+    signal cntr_en: std_logic;
+
+    signal start1: std_logic := '0';
+    signal start2: std_logic := '0';
+
+    signal ph1: std_logic;
+    signal ph1_edge: std_logic;
+
+    signal s1, s2: std_logic; -- tangLoader: save-state chain
+
+begin
+
+    lfsr: entity work.lfsr6 port map(clk, lfsr_rst, lfsr_cnt, ss_en, s1, s2, lfsr_out);
+    cntr: entity work.cntr2 port map(clk, cntr_rst, cntr_en, ss_en, s2, ss_o, cntr_out);
+
+    ph1_edge <= '1' when (cntr_out = "10") else '0';
+    ph1 <= '1' when (cntr_out = "11") else '0';
+
+    cntr_rst <= prst;
+    cntr_en <= count;
+
+    lfsr_rst <= '1' when (lfsr_out = "101101") or (lfsr_out = "111111") or (prst = '1') else '0';
+    lfsr_cnt <= '1' when (ph1_edge = '1') and (count = '1') else '0';
+
+    process(clk)
+        variable ssv: std_logic_vector(2 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            ssv := ss_i & start1 & start2;
+            start1 <= ssv(2);
+            start2 <= ssv(1);
+          else
+            if (ph1_edge = '1') then
+                if (lfsr_out = "101101") or (prst = '1') then
+                    start1 <= '1';
+                else
+                    start1 <= '0';
+                end if;
+
+                start2 <= start1;
+            end if;
+          end if;
+        end if;
+    end process;
+    s1 <= start2;
+
+    pix <= '1' when 
+        ((ennew = '1' and vdel = '0') or (enold = '1' and vdel = '1')) and (
+            (start1 = '1' and (
+                (size(1) = '1') or 
+                (ph1 = '1') or 
+                (cntr_out(0) = '1' and size(0) = '1'))) or
+            (start2 = '1' and size = "11"))
+        else '0';
+
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+entity mux20 is 
+    port(i: in std_logic_vector(19 downto 0);
+          a: in std_logic_vector(4 downto 0);
+          rev: in std_logic;
+          o: out std_logic
+         );
+end mux20; 
+
+architecture arch of mux20 is 
+  signal out_fwd: std_logic;
+  signal out_rev: std_logic;
+begin
+    o <= out_fwd when rev = '0' else out_rev;
+
+    with a select out_rev <=
+        i(19) when "00000",
+        i(18) when "00001",
+        i(17) when "00010",
+        i(16) when "00011",
+        i(15) when "00100",
+        i(14) when "00101",
+        i(13) when "00110",
+        i(12) when "00111",
+        i(4) when "01000",
+        i(5) when "01001",
+        i(6) when "01010",
+        i(7) when "01011",
+        i(8) when "01100",
+        i(9) when "01101",
+        i(10) when "01110",
+        i(11) when "01111",
+        i(3) when "10000",
+        i(2) when "10001",
+        i(1) when "10010",
+        i(0) when "10011",
+        '-' when others;
+
+    with a select out_fwd <=
+        i(0) when "00000",
+        i(1) when "00001",
+        i(2) when "00010",
+        i(3) when "00011",
+        i(11) when "00100",
+        i(10) when "00101",
+        i(9) when "00110",
+        i(8) when "00111",
+        i(7) when "01000",
+        i(6) when "01001",
+        i(5) when "01010",
+        i(4) when "01011",
+        i(12) when "01100",
+        i(13) when "01101",
+        i(14) when "01110",
+        i(15) when "01111",
+        i(16) when "10000",
+        i(17) when "10001",
+        i(18) when "10010",
+        i(19) when "10011",
+        '-' when others;            
+
+end arch;
+
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+use work.TIA_common.all;
+use work.TIA_NTSCLookups.all;
+
+entity TIA is
+    port(vid_clk: in std_logic;
+         clk: in std_logic;
+         cs: in std_logic;
+         r: in std_logic;
+         a: in std_logic_vector(5 downto 0);
+         d: inout std_logic_vector(7 downto 0);
+         colu: out std_logic_vector(6 downto 0);
+         csyn: out std_logic;
+         hsyn: out std_logic;
+         vsyn: out std_logic;
+         ohblank: out std_logic;
+         ovblank: out std_logic;
+         rgbx2: out std_logic_vector(23 downto 0);
+         rdy: out std_logic;
+         ph0: out std_logic;
+         ph0_en: out std_logic;
+         ph2: out std_logic;
+         ph2_en: out std_logic;
+         au0: out std_logic;
+         au1: out std_logic;
+         av0: out std_logic_vector(3 downto 0);
+         av1: out std_logic_vector(3 downto 0);
+         inpt03_chg: out std_logic;
+         inpt0: in std_logic;
+         inpt1: in std_logic;
+         inpt2: in std_logic;
+         inpt3: in std_logic;
+         inpt4: in std_logic;
+         inpt5: in std_logic;
+         pal: in std_logic;
+         decomb: in std_logic;
+         ss_en: in std_logic; -- tangLoader: save-state chain (docs/STATES.md)
+         ss_i: in std_logic;
+         ss_o: out std_logic
+        );
+end TIA;
+
+architecture arch of TIA is
+
+    signal h_lfsr_out: std_logic_vector(5 downto 0);
+    signal h_lfsr_rst: std_logic;
+    signal h_lfsr_cnt: std_logic;
+
+    signal h_cntr_out: std_logic_vector(1 downto 0);
+    signal h_cntr_rst: std_logic;
+
+    signal hsync: std_logic := '0';
+    signal cburst: std_logic := '0';
+    signal hblank: std_logic := '1';
+    signal hblank_out: std_logic := '1';
+    signal hmove: std_logic := '0';
+    signal hmove_set: std_logic;
+    signal hmove_cntr: unsigned(3 downto 0) := "1111";
+    signal hmove_cntr_sl: std_logic_vector(3 downto 0);
+
+    signal p0_rst: std_logic;
+    signal p0_nusiz: std_logic_vector(2 downto 0) := "000";
+    signal p0_reflect: std_logic;
+    signal p0_grpnew: std_logic_vector(7 downto 0);
+    signal p0_grpold: std_logic_vector(7 downto 0);
+    signal p0_vdel: std_logic := '0';
+    signal p0_pix: std_logic;
+    signal p0_colu: std_logic_vector(6 downto 0) := "0000000";
+    signal p0_colu_reg: std_logic_vector(6 downto 0) := "0000000";
+    signal p0_hmove: std_logic_vector(3 downto 0);
+    signal p0_count: std_logic;
+    signal p0_ec: std_logic := '0';
+    signal p0_mrst: std_logic;
+
+    signal p1_rst: std_logic;
+    signal p1_nusiz: std_logic_vector(2 downto 0) := "000";
+    signal p1_reflect: std_logic;
+    signal p1_grpnew: std_logic_vector(7 downto 0);
+    signal p1_grpold: std_logic_vector(7 downto 0);
+    signal p1_vdel: std_logic := '0';
+    signal p1_pix: std_logic;
+    signal p1_colu: std_logic_vector(6 downto 0) := "0000000";
+    signal p1_colu_reg: std_logic_vector(6 downto 0) := "0000000";
+    signal p1_hmove: std_logic_vector(3 downto 0);
+    signal p1_count: std_logic;
+    signal p1_ec: std_logic := '0';
+    signal p1_mrst: std_logic;
+
+    signal m0_rst: std_logic;
+    signal m0_enable: std_logic;
+    signal m0_size: std_logic_vector(1 downto 0) := "00";
+    signal m0_pix: std_logic;
+    signal m0_hmove: std_logic_vector(3 downto 0);
+    signal m0_count: std_logic;
+    signal m0_ec: std_logic := '0';
+    signal m0_resp0 : std_logic := '0';
+
+    signal m1_rst: std_logic;
+    signal m1_enable: std_logic;
+    signal m1_size: std_logic_vector(1 downto 0) := "00";
+    signal m1_pix: std_logic;
+    signal m1_hmove: std_logic_vector(3 downto 0);
+    signal m1_count: std_logic;
+    signal m1_ec: std_logic := '0';
+    signal m1_resp1 : std_logic := '0';
+
+    signal bl_rst: std_logic;
+    signal bl_ennew: std_logic;
+    signal bl_enold: std_logic;
+    signal bl_vdel: std_logic := '0';
+    signal bl_size: std_logic_vector(1 downto 0);
+    signal bl_pix: std_logic;
+    signal bl_hmove: std_logic_vector(3 downto 0);
+    signal bl_count: std_logic;
+    signal bl_ec: std_logic := '0';
+
+    signal pf_gr: std_logic_vector(19 downto 0);
+    signal pf_adr: unsigned(4 downto 0) := "00000";
+    signal pf_pix: std_logic;
+    signal pf_mux_out: std_logic;
+    signal pf_reflect: std_logic;
+    signal pf_reverse: std_logic;
+    signal pf_score: std_logic;
+    signal pf_priority: std_logic := '0';
+    signal pf_colu: std_logic_vector(6 downto 0) := "0000000";
+    signal pf_colu_reg: std_logic_vector(6 downto 0) := "0000000";
+
+    signal bk_colu: std_logic_vector(6 downto 0) := "0000000";
+    signal bk_colu_reg: std_logic_vector(6 downto 0) := "0000000";
+
+    signal a0_freq: std_logic_vector(4 downto 0);
+    signal a0_ctrl: std_logic_vector(3 downto 0);
+    signal a0_vol: std_logic_vector(3 downto 0) := "0000";
+
+    signal a1_freq: std_logic_vector(4 downto 0);
+    signal a1_ctrl: std_logic_vector(3 downto 0);
+    signal a1_vol: std_logic_vector(3 downto 0) := "0000";
+
+    signal wsync: std_logic := '0';
+
+    signal vsync: std_logic := '0';
+    signal vblank: std_logic := '0';
+    signal center: std_logic := '0';
+    signal pf_cnt: std_logic := '0';
+
+    signal cx: std_logic_vector(14 downto 0) := "000000000000000";
+    signal cx_clr: std_logic;
+
+    signal clk_dvdr: std_logic_vector(1 downto 0) := "01";
+    signal phi0: std_logic := '0';
+    signal phi0_en: std_logic := '0';
+    signal phi2: std_logic := '1';
+    signal phi2_d: std_logic;
+    signal phi2_en: std_logic;
+
+    signal inpt45_len: std_logic := '0';
+    signal inpt45_rst: std_logic;
+    signal inpt4_l: std_logic := '1';
+    signal inpt5_l: std_logic := '1';
+
+    signal au_cnt: std_logic;
+
+    signal sec_dl: std_logic_vector(1 downto 0) := "00";
+    signal sec: std_logic;
+
+    signal hh0: std_logic;
+    signal hh0_edge: std_logic;
+    signal hh1: std_logic;
+    signal hh1_edge: std_logic;
+
+    --signal clk, clkx2: std_logic;
+
+    signal sync: std_logic;
+    signal blank: std_logic;
+
+    signal int_colu: std_logic_vector(6 downto 0) := "0000000";
+    signal lum_lu: unsigned(7 downto 0);
+    signal col_lut_idx: std_logic_vector(7 downto 0);
+    signal col_lu: unsigned(7 downto 0);
+
+    signal vid_clk_dvdr: unsigned(2 downto 0) := "000";
+
+    signal vga_colu: std_logic_vector(6 downto 0);
+
+    signal floating_bus: std_logic_vector(7 downto 0);
+
+    -- tangLoader: save-state chain, ss_i -> t1 .. t19 -> ss_o
+    signal t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19: std_logic;
+
+begin
+
+    h_cntr: entity work.cntr2 port map(clk, h_cntr_rst, '1', ss_en, t11, t12, h_cntr_out);
+    lfsr: entity work.lfsr6 port map(clk, h_lfsr_rst, h_lfsr_cnt, ss_en, t12, t13, h_lfsr_out);
+    pf_mux: entity work.mux20 port map(pf_gr, std_logic_vector(pf_adr), pf_reverse, pf_mux_out);
+
+    hh0_edge <= '1' when (h_cntr_out = "01") else '0';
+    hh0 <= '1' when (h_cntr_out = "00") else '0';
+    hh1_edge <= '1' when (h_cntr_out = "10") else '0';
+    --hh1 <= '1' when (h_cntr_out = "11") else '0';
+
+    aud0: entity work.audio_argh2600 port map(clk, au_cnt, a0_freq, a0_ctrl, au0, ss_en, t13, t14);
+    aud1: entity work.audio_argh2600 port map(clk, au_cnt, a1_freq, a1_ctrl, au1, ss_en, t14, t15);
+
+    av0 <= a0_vol;
+    av1 <= a1_vol;
+
+    au_cnt <= '1' when (h_lfsr_out = "110111" or h_lfsr_out = "101100") and (h_lfsr_cnt = '1') else '0';
+
+    h_lfsr_rst <= '1' when (h_lfsr_out = "010100") else '0';
+    h_lfsr_cnt <= '1' when (hh1_edge = '1') else '0';
+    h_cntr_rst <= '1' when (r = '0') and (cs = '1') and (a = A_RSYNC) else '0';
+
+    h_decode: process(clk, h_lfsr_out)
+        variable ssv: std_logic_vector(7 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                ssv := ss_i & hsync & pf_cnt & hblank & ovblank & hblank_out & center & ohblank;
+                hsync <= ssv(7);
+                pf_cnt <= ssv(6);
+                hblank <= ssv(5);
+                ovblank <= ssv(4);
+                hblank_out <= ssv(3);
+                center <= ssv(2);
+                ohblank <= ssv(1);
+            elsif (hh1_edge = '1') then
+                case h_lfsr_out is
+                    when "111100" =>
+                        hsync <= '1';
+                    when "110111" =>
+                        hsync <= '0';
+                        --cburst <= '1';
+                    when "001111" =>
+                        --cburst <= '0';
+                    when "111001" =>
+                        pf_cnt <= '1';
+                    when "011100" =>
+                        hblank <= hmove;
+                        ovblank <= vblank;
+                        hblank_out <= '0';
+                    when "010111" =>
+                        hblank <= '0';
+                    when "101001" =>
+                        center <= '0';
+                    when "010100" =>
+                        hblank_out <= '1';
+                        hblank <= '1';
+                        pf_cnt <= '0';
+                    when "011000" =>
+                        center <= '1';
+                    when others => null;
+                end case;
+            elsif (hh0_edge = '1') then
+                ohblank <= hblank_out;
+            end if;
+        end if;
+    end process;
+    t1 <= ohblank;
+
+    process(clk)
+    begin
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                hmove <= t1;
+            elsif (h_lfsr_out = "101001") and (hh1_edge = '1') then
+                hmove <= '0';
+            elsif (hmove_set = '1') then
+                hmove <= '1';
+            end if;
+        end if;
+    end process;
+    t2 <= hmove;
+
+    process(clk)
+    begin
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                wsync <= t2;
+            elsif (h_lfsr_out = "000000" and hh1_edge = '1') then
+                wsync <= '0';
+            elsif (r = '0') and (cs = '1') and (a = A_WSYNC) then
+                wsync <= '1';
+            end if;
+        end if;
+    end process;
+    t3 <= wsync;
+
+    csyn <= (vsync nand hsync) and (vsync or hsync);
+    vsyn <= vsync;
+    hsyn <= hsync;
+
+    rdy <= '0' when (wsync = '1') else '1';
+
+    p0: entity work.player
+        port map(clk, p0_rst, p0_count, p0_nusiz, p0_reflect,
+                    p0_grpnew, p0_grpold, p0_vdel, p0_mrst, ss_en, t15, t16, p0_pix);
+
+    p1: entity work.player
+        port map(clk, p1_rst, p1_count, p1_nusiz, p1_reflect,
+                    p1_grpnew, p1_grpold, p1_vdel, p1_mrst, ss_en, t16, t17, p1_pix);
+
+    m0: entity work.missile
+        port map(clk, m0_rst or (m0_resp0 and p0_mrst), m0_count, m0_enable and not m0_resp0, p0_nusiz, m0_size, ss_en, t17, t18, m0_pix);
+
+    m1: entity work.missile
+        port map(clk, m1_rst or (m1_resp1 and p1_mrst), m1_count, m1_enable and not m1_resp1, p1_nusiz, m1_size, ss_en, t18, t19, m1_pix);
+
+    bl: entity work.ball
+        port map(clk, bl_rst, bl_count, bl_ennew, bl_enold, bl_vdel, bl_size, ss_en, t19, ss_o, bl_pix);
+
+    pf_output: process(clk, h_lfsr_cnt)
+        variable ssv: std_logic_vector(7 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                ssv := t3 & std_logic_vector(pf_adr) & pf_reverse & pf_pix;
+                pf_adr <= unsigned(ssv(7 downto 3));
+                pf_reverse <= ssv(2);
+                pf_pix <= ssv(1);
+            elsif (h_lfsr_cnt = '1') then
+                if (pf_cnt = '1') then
+                    if (pf_adr = "10011") then
+                        pf_adr <= "00000";
+                        pf_reverse <= pf_reflect;
+                    elsif not (pf_adr = "10011") then
+                        pf_adr <= pf_adr + 1;
+                    end if;
+                else
+                    pf_adr <= "00000";
+                    pf_reverse <= '0';
+                end if;
+
+                pf_pix <= pf_mux_out;
+            end if;
+        end if;
+    end process;
+    t4 <= pf_pix;
+
+    p0_rst <= '1' when (r = '0') and (cs = '1') and (a = A_RESP0) and (phi0 = '0') else '0';
+    p1_rst <= '1' when (r = '0') and (cs = '1') and (a = A_RESP1) and (phi0 = '0') else '0';
+    m0_rst <= '1' when (r = '0') and (cs = '1') and (a = A_RESM0) and (phi0 = '0') else '0';
+    m1_rst <= '1' when (r = '0') and (cs = '1') and (a = A_RESM1) and (phi0 = '0') else '0';
+    bl_rst <= '1' when (r = '0') and (cs = '1') and (a = A_RESBL) and (phi0 = '0') else '0';
+
+    p0_count <= '1' when (hblank = '0') or (p0_ec = '1' and hh0 = '1') else '0';
+    p1_count <= '1' when (hblank = '0') or (p1_ec = '1' and hh0 = '1') else '0';
+    m0_count <= '1' when (hblank = '0') or (m0_ec = '1' and hh0 = '1') else '0';
+    m1_count <= '1' when (hblank = '0') or (m1_ec = '1' and hh0 = '1') else '0';
+    bl_count <= '1' when (hblank = '0') or (bl_ec = '1' and hh0 = '1') else '0';
+
+    hmove_set <= '1' when (a = A_HMOVE) and (r = '0') and (cs = '1') else '0';
+    cx_clr <= '1' when (a = A_CXCLR) and (r = '0') and (cs = '1') else '0';
+
+    inpt45_rst <= '1' when (a = A_VBLANK) and (r = '0') and (cs = '1') else '0';
+
+    process(clk, a, d, r, cs, cx, inpt0, inpt1, inpt2, inpt3, inpt45_len, inpt4_l, inpt4, inpt5_l, inpt5, floating_bus,
+            p0_colu_reg, p1_colu_reg, pf_colu_reg, bk_colu_reg, phi2)
+    begin
+        if (r = '1') and (cs = '1') then
+            d(5 downto 0) <= floating_bus(5 downto 0);
+
+            case a(3 downto 0) is
+                when A_CXM0P =>
+                    d(7 downto 6) <= cx(1 downto 0);
+                when A_CXM1P =>
+                    d(7 downto 6) <= cx(3 downto 2);
+                when A_CXP0FB =>
+                    d(7 downto 6) <= cx(5 downto 4);
+                when A_CXP1FB =>
+                    d(7 downto 6) <= cx(7 downto 6);
+                when A_CXM0FB =>
+                    d(7 downto 6) <= cx(9 downto 8);
+                when A_CXM1FB =>
+                    d(7 downto 6) <= cx(11 downto 10);
+                when A_CXBLPF =>
+                    d(7) <= cx(12);
+                    d(6) <= floating_bus(6);
+                when A_CXPPMM =>
+                    d(7 downto 6) <= cx(14 downto 13);
+                when A_INPT0 =>
+                    d(7) <= inpt0;
+                    d(6) <= '0';
+                when A_INPT1 =>
+                    d(7) <= inpt1;
+                    d(6) <= '0';
+                when A_INPT2 =>
+                    d(7) <= inpt2;
+                    d(6) <= '0';
+                when A_INPT3 =>
+                    d(7) <= inpt3;
+                    d(6) <= '0';
+                when A_INPT4 =>
+                    if (inpt45_len = '1') then
+                        d(7) <= inpt4_l;
+                    else
+                        d(7) <= inpt4;
+                    end if;
+                    --d(6) <= 'Z';
+                    d(6) <= '0';
+                when A_INPT5 =>
+                    if (inpt45_len = '1') then
+                        d(7) <= inpt5_l;
+                    else
+                        d(7) <= inpt5;
+                    end if;
+                    --d(6) <= 'Z';
+                    d(6) <= '0';
+                when others =>
+                    d(7 downto 6) <= "--";
+            end case;
+        else
+            d <= "ZZZZZZZZ";
+        end if;
+
+        -- latch the color registers immediately
+        p0_colu <= p0_colu_reg;
+        p1_colu <= p1_colu_reg;
+        pf_colu <= pf_colu_reg;
+        bk_colu <= bk_colu_reg;
+        if (r = '0') and (cs = '1') and (phi2 = '1') then
+            case a is
+                when A_COLUP0 =>
+                    p0_colu <= d(7 downto 1);
+                when A_COLUP1 =>
+                    p1_colu <= d(7 downto 1);
+                when A_COLUPF =>
+                    pf_colu <= d(7 downto 1);
+                when A_COLUBK =>
+                    bk_colu <= d(7 downto 1);
+                when others => null;
+            end case;
+        end if;
+
+    end process;
+
+    -- tangLoader: the clocked part of the process above, split off as its own
+    -- process (same registers, same inputs) for the save-state chain
+    regs: process(clk)
+        variable ssv: std_logic_vector(165 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            ssv := t4 & p0_colu_reg & p1_colu_reg & pf_colu_reg & bk_colu_reg & floating_bus & phi2_d & vsync & inpt03_chg & inpt45_len & vblank & pf_gr & pf_reflect & pf_score & pf_priority & bl_size & p0_nusiz & m0_size & p1_nusiz & m1_size & p0_hmove & p1_hmove & m0_hmove & m1_hmove & bl_hmove & m0_enable & m1_enable & bl_ennew & bl_enold & p0_grpnew & p0_grpold & p1_grpnew & p1_grpold & p0_reflect & p1_reflect & p0_vdel & p1_vdel & bl_vdel & a0_freq & a1_freq & a0_ctrl & a1_ctrl & a0_vol & a1_vol & m0_resp0 & m1_resp1;
+            p0_colu_reg <= ssv(165 downto 159);
+            p1_colu_reg <= ssv(158 downto 152);
+            pf_colu_reg <= ssv(151 downto 145);
+            bk_colu_reg <= ssv(144 downto 138);
+            floating_bus <= ssv(137 downto 130);
+            phi2_d <= ssv(129);
+            vsync <= ssv(128);
+            inpt03_chg <= ssv(127);
+            inpt45_len <= ssv(126);
+            vblank <= ssv(125);
+            pf_gr <= ssv(124 downto 105);
+            pf_reflect <= ssv(104);
+            pf_score <= ssv(103);
+            pf_priority <= ssv(102);
+            bl_size <= ssv(101 downto 100);
+            p0_nusiz <= ssv(99 downto 97);
+            m0_size <= ssv(96 downto 95);
+            p1_nusiz <= ssv(94 downto 92);
+            m1_size <= ssv(91 downto 90);
+            p0_hmove <= ssv(89 downto 86);
+            p1_hmove <= ssv(85 downto 82);
+            m0_hmove <= ssv(81 downto 78);
+            m1_hmove <= ssv(77 downto 74);
+            bl_hmove <= ssv(73 downto 70);
+            m0_enable <= ssv(69);
+            m1_enable <= ssv(68);
+            bl_ennew <= ssv(67);
+            bl_enold <= ssv(66);
+            p0_grpnew <= ssv(65 downto 58);
+            p0_grpold <= ssv(57 downto 50);
+            p1_grpnew <= ssv(49 downto 42);
+            p1_grpold <= ssv(41 downto 34);
+            p0_reflect <= ssv(33);
+            p1_reflect <= ssv(32);
+            p0_vdel <= ssv(31);
+            p1_vdel <= ssv(30);
+            bl_vdel <= ssv(29);
+            a0_freq <= ssv(28 downto 24);
+            a1_freq <= ssv(23 downto 19);
+            a0_ctrl <= ssv(18 downto 15);
+            a1_ctrl <= ssv(14 downto 11);
+            a0_vol <= ssv(10 downto 7);
+            a1_vol <= ssv(6 downto 3);
+            m0_resp0 <= ssv(2);
+            m1_resp1 <= ssv(1);
+          else
+            p0_colu_reg <= p0_colu;
+            p1_colu_reg <= p1_colu;
+            pf_colu_reg <= pf_colu;
+            bk_colu_reg <= bk_colu;
+
+            if cs = '0' then
+                floating_bus <= d;
+            end if;
+
+            phi2_d <= phi2;
+            -- latch when phi2 is high
+            if (r = '0') and (cs = '1') and (phi2_d = '0' and phi2 = '1') then
+                case a is
+                    when A_VSYNC =>
+                        vsync <= d(1);
+                    when A_VBLANK =>
+                        inpt03_chg <= d(7);
+                        inpt45_len <= d(6);
+                        vblank <= d(1);
+                    when A_PF0 =>
+                        pf_gr(3 downto 0) <= d(7 downto 4);
+                    when A_PF1 =>
+                        pf_gr(11 downto 4) <= d;
+                    when A_PF2 =>
+                        pf_gr(19 downto 12) <= d;
+                    when A_CTRLPF =>
+                        pf_reflect <= d(0);
+                        pf_score <= d(1);
+                        pf_priority <= d(2);
+                        bl_size <= d(5 downto 4);
+                    when A_NUSIZ0 =>
+                        p0_nusiz <= d(2 downto 0);
+                        m0_size <= d(5 downto 4);
+                    when A_NUSIZ1 =>
+                        p1_nusiz <= d(2 downto 0);
+                        m1_size <= d(5 downto 4);
+                    when A_HMCLR =>
+                        p0_hmove <= "0000";
+                        p1_hmove <= "0000";
+                        m0_hmove <= "0000";
+                        m1_hmove <= "0000";
+                        bl_hmove <= "0000";
+                    when A_HMP0 =>
+                        p0_hmove <= d(7 downto 4);
+                    when A_HMP1 =>
+                        p1_hmove <= d(7 downto 4);
+                    when A_HMM0 =>
+                        m0_hmove <= d(7 downto 4);
+                    when A_HMM1 =>
+                        m1_hmove <= d(7 downto 4);
+                    when A_HMBL =>
+                        bl_hmove <= d(7 downto 4);
+                    when A_ENAM0 =>
+                        m0_enable <= d(1);
+                    when A_ENAM1 =>
+                        m1_enable <= d(1);
+                    when A_ENABL =>
+                        bl_ennew <= d(1);
+                    when A_GRP0 =>
+                        p1_grpold <= p1_grpnew;
+                        p0_grpnew <= d;
+                    when A_GRP1 =>
+                        bl_enold <= bl_ennew;
+                        p0_grpold <= p0_grpnew;
+                        p1_grpnew <= d;
+                    when A_REFP0 =>
+                        p0_reflect <= d(3);
+                    when A_REFP1 =>
+                        p1_reflect <= d(3);
+                    when A_VDELP0 =>
+                        p0_vdel <= d(0);
+                    when A_VDELP1 =>
+                        p1_vdel <= d(0);
+                    when A_VDELBL =>
+                        bl_vdel <= d(0);
+                    when A_AUDF0 =>
+                        a0_freq <= d(4 downto 0);
+                    when A_AUDF1 =>
+                        a1_freq <= d(4 downto 0);
+                    when A_AUDC0 =>
+                        a0_ctrl <= d(3 downto 0);
+                    when A_AUDC1 =>
+                        a1_ctrl <= d(3 downto 0);
+                    when A_AUDV0 =>
+                        a0_vol <= d(3 downto 0);
+                    when A_AUDV1 =>
+                        a1_vol <= d(3 downto 0);
+                    when A_RESMP0 =>
+                        m0_resp0 <= d(1);
+                    when A_RESMP1 =>
+                        m1_resp1 <= d(1);
+                    when others => null;
+                end case;
+            end if;
+          end if;
+        end if;
+    end process;
+    t5 <= m1_resp1;
+
+    output: process(clk)
+    begin
+        if (clk = '1' and clk'event) then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                int_colu <= t5 & int_colu(6 downto 1);
+            elsif (vblank = '1') then
+                int_colu <= "0000000";
+            elsif (hblank = '1' and not (hblank_out = '0' and decomb = '1')) then
+                int_colu <= "0000000";
+            elsif (pf_priority = '1' and (pf_pix = '1' or (bl_pix = '1' and hblank = '0'))) then
+                int_colu <= pf_colu;
+            elsif ((pf_score = '1' and pf_pix = '1') and hblank = '0') then
+                if center = '0' then
+                    int_colu <= p0_colu;
+                else
+                    int_colu <= p1_colu;
+                end if;
+            elsif ((p0_pix = '1' or m0_pix = '1') and hblank = '0') then
+                int_colu <= p0_colu;
+            elsif ((p1_pix = '1' or m1_pix = '1') and hblank = '0') then
+                int_colu <= p1_colu;
+            elsif (pf_pix = '1' or (bl_pix = '1' and hblank = '0')) then
+                int_colu <= pf_colu;
+            else
+                int_colu <= bk_colu;
+            end if;
+        end if;
+    end process;
+    t6 <= int_colu(0);
+
+    colu <= int_colu;
+
+    sec_delay: process(clk, r)
+        variable ssv: std_logic_vector(3 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            ssv := t6 & sec_dl & sec;
+            sec_dl <= ssv(3 downto 2);
+            sec <= ssv(1);
+          else
+            if (hmove_set = '1') then
+                sec_dl(1) <= '1';
+            elsif (sec = '1') then
+                sec_dl(1) <= '0';
+            end if;
+
+            if (hh0_edge = '1') then
+                sec_dl(0) <= sec_dl(1);
+            elsif (hh1_edge = '1') then
+                sec <= sec_dl(0);
+            end if;
+          end if;
+        end if;
+    end process;
+    t7 <= sec;
+
+    hmove_cntr_sl <= std_logic_vector(hmove_cntr);
+
+    motion: process(clk, r, hmove_set)
+        variable ssv: std_logic_vector(9 downto 0);
+    begin
+
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                ssv := t7 & std_logic_vector(hmove_cntr) & p0_ec & p1_ec & m0_ec & m1_ec & bl_ec;
+                hmove_cntr <= unsigned(ssv(9 downto 6));
+                p0_ec <= ssv(5);
+                p1_ec <= ssv(4);
+                m0_ec <= ssv(3);
+                m1_ec <= ssv(2);
+                bl_ec <= ssv(1);
+            elsif (hh0 = '1') then
+                if (sec = '1') then
+                    hmove_cntr <= hmove_cntr + 1;
+                end if;
+
+                if (p0_hmove(3) /= hmove_cntr(3)) and
+                    (p0_hmove(2 downto 0) = hmove_cntr_sl(2 downto 0)) then
+                    p0_ec <= '0';
+                elsif (sec = '1') then
+                    p0_ec <= '1';
+                end if;
+
+                if (p1_hmove(3) /= hmove_cntr(3)) and
+                    (p1_hmove(2 downto 0) = hmove_cntr_sl(2 downto 0)) then
+                    p1_ec <= '0';
+                elsif (sec = '1') then
+                    p1_ec <= '1';
+                end if;
+
+                if (m0_hmove(3) /= hmove_cntr(3)) and
+                    (m0_hmove(2 downto 0) = hmove_cntr_sl(2 downto 0)) then
+                    m0_ec <= '0';
+                elsif (sec = '1') then
+                    m0_ec <= '1';
+                end if;
+
+                if (m1_hmove(3) /= hmove_cntr(3)) and
+                    (m1_hmove(2 downto 0) = hmove_cntr_sl(2 downto 0)) then
+                    m1_ec <= '0';
+                elsif (sec = '1') then
+                    m1_ec <= '1';
+                end if;
+
+                if (bl_hmove(3) /= hmove_cntr(3)) and
+                    (bl_hmove(2 downto 0) = hmove_cntr_sl(2 downto 0)) then
+                    bl_ec <= '0';
+                elsif (sec = '1') then
+                    bl_ec <= '1';
+                end if;
+
+                if not (hmove_cntr = "0000") then
+                    hmove_cntr <= hmove_cntr + 1;
+                end if;
+            end if;
+        end if;
+    end process;
+    t8 <= bl_ec;
+
+    collision: process(clk, cx_clr)
+    begin
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                cx <= t8 & cx(14 downto 1);
+            elsif (cx_clr = '1') then
+                cx <= "000000000000000";
+            elsif hblank = '0' and vblank = '0' then
+                if (m0_pix = '1' and p0_pix = '1') then
+                    cx(0) <= '1';
+                end if;
+                if (m0_pix = '1' and p1_pix = '1') then
+                    cx(1) <= '1';
+                end if;
+                if (m1_pix = '1' and p1_pix = '1') then
+                    cx(2) <= '1';
+                end if;
+                if (m1_pix = '1' and p0_pix = '1') then
+                    cx(3) <= '1';
+                end if;
+                if (bl_pix = '1' and p0_pix = '1') then
+                    cx(4) <= '1';
+                end if;
+                if (pf_pix = '1' and p0_pix = '1') then
+                    cx(5) <= '1';
+                end if;
+               if (bl_pix = '1' and p1_pix = '1') then
+                    cx(6) <= '1';
+                end if;
+                if (pf_pix = '1' and p1_pix = '1') then
+                    cx(7) <= '1';
+                end if;
+                if (bl_pix = '1' and m0_pix = '1') then
+                    cx(8) <= '1';
+                end if;
+                if (pf_pix = '1' and m0_pix = '1') then
+                    cx(9) <= '1';
+                end if;
+               if (bl_pix = '1' and m1_pix = '1') then
+                    cx(10) <= '1';
+                end if;
+                if (pf_pix = '1' and m1_pix = '1') then
+                    cx(11) <= '1';
+                end if;
+                if (pf_pix = '1' and bl_pix = '1') then
+                    cx(12) <= '1';
+                end if;
+                if (m0_pix = '1' and m1_pix = '1') then
+                    cx(13) <= '1';
+                end if;
+                if (p0_pix = '1' and p1_pix = '1') then
+                    cx(14) <= '1';
+                end if;
+            end if;
+        end if;
+    end process;
+    t9 <= cx(0);
+
+    ph0 <= phi0;
+    ph2 <= phi2;
+    ph0_en <= phi0_en;
+    ph2_en <= phi2_en;
+
+    process(clk)
+        variable ssv: std_logic_vector(6 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+          if ss_en = '1' then -- tangLoader: save-state chain, shift
+            ssv := t9 & phi2 & phi0_en & phi2_en & clk_dvdr & phi0;
+            phi2 <= ssv(6);
+            phi0_en <= ssv(5);
+            phi2_en <= ssv(4);
+            clk_dvdr <= ssv(3 downto 2);
+            phi0 <= ssv(1);
+          else
+            phi2<=phi0;
+            phi0_en <= '0';
+            phi2_en <= phi0_en;
+            if (h_lfsr_out = "010100" and hh1_edge = '1') then
+                clk_dvdr <= "01";
+                phi0 <= '0';
+            else
+                case clk_dvdr is
+                    when "00" =>
+                        clk_dvdr <= "01";
+                        phi0 <= '0';
+                    when "01" =>
+                        clk_dvdr <= "11";
+                        phi0_en <= '1';
+                        phi0 <= '0';
+                    when "11" =>
+                        clk_dvdr <= "00";
+                        phi0 <= '1';
+                    when others =>
+                        null;
+                end case;
+            end if;
+          end if;
+        end if;
+    end process;
+    t10 <= phi0;
+
+    process(clk, inpt45_rst, inpt45_len, inpt4, inpt5)
+        variable ssv: std_logic_vector(2 downto 0);
+    begin
+        if (clk'event and clk = '1') then
+            if ss_en = '1' then -- tangLoader: save-state chain, shift
+                ssv := t10 & inpt4_l & inpt5_l;
+                inpt4_l <= ssv(2);
+                inpt5_l <= ssv(1);
+            elsif (inpt45_rst = '1') then
+                inpt4_l <= '1';
+                inpt5_l <= '1';
+            elsif (inpt45_len = '1') then
+                if (inpt4 = '0') then
+                    inpt4_l <= '0';
+                end if;
+                if (inpt5 = '0') then
+                    inpt5_l <= '0';
+                end if;
+            end if;
+        end if;
+    end process;
+    t11 <= inpt5_l;
+
+    --sync <= hsync xor vsync;
+    --blank <= hblank or vblank;
+
+    vga_colu <= int_colu;
+        Inst_VGAColorTable: entity work.VGAColorTable PORT MAP(
+            clk => vid_clk,
+            lum => '0' & vga_colu(2 downto 0),
+            hue => vga_colu(6 downto 3),
+            mode => '0' & pal,-- 00 = NTSC, 01 = PAL
+            outColor => rgbx2
+            );
+
+end arch;

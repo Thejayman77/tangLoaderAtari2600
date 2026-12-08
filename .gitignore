@@ -1,0 +1,12 @@
+build/
+build_*/
+*.fs
+*.vvp
+.DS_Store
+__pycache__/
+sim/*/log_*.txt
+sim/machine/work/
+sim/states/work/
+sim/states/work_base/
+sim/states/work_eng/
+sim/netlist/work/

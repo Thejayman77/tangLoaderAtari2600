@@ -1,0 +1,19 @@
+tangLoader Atari 2600 — licensing
+
+Copyright (C) 2026 JSJ Designs LLC, for its original contributions.
+
+Original JSJ Designs LLC code in this project that does not already carry
+an explicit license declaration is licensed under the GNU General Public
+License, version 3 or (at your option) any later version.
+SPDX identifier for that grant: GPL-3.0-or-later.
+The complete GNU GPL version 3 text is in LICENSE.
+
+Existing explicit file-level grants remain in force. Third-party code,
+fonts, data, firmware and other assets retain their original authorship
+and license terms; this declaration does not relicense them or establish
+permission for assets whose provenance is unresolved. See component
+headers and provenance/license/notice files. Retain those notices when
+redistributing. A license inventory and binary release notices are being
+completed before the coordinated public release.
+
+This software is distributed without any warranty; see LICENSE.
